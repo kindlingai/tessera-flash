@@ -20,6 +20,60 @@ TF_KERNEL k_nvfp4(
   out[tid] = tf_epilogue_apply(y, scale, bias[tid], res[tid], mode);
 }
 
+TF_KERNEL k_nvfp4_gemv_cpw4(
+  const float4* x4,
+  const tf_u8* w,
+  const float* bias,
+  const float* res,
+  float* y,
+  tf_u32 n,
+  tf_u32 k,
+  int mode
+) {
+  tf_u32 lane = threadIdx.x & 31u;
+  tf_u32 warp = threadIdx.x >> 5;
+  tf_u32 warps = blockDim.x >> 5;
+  tf_u64 col0 = ((tf_u64)blockIdx.x * (tf_u64)warps + (tf_u64)warp) * 4ull;
+  if (col0 >= n) return;
+  tf_u32 groups = k >> 4;
+  tf_u64 rstride = (tf_u64)groups * 9ull;
+  const tf_u8* base = w + 4 + col0 * rstride;
+  float head = *reinterpret_cast<const float*>(w);
+  float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+  for (tf_u32 g = lane; g < groups; g += 32u) {
+    float4 v0 = x4[g * 4u + 0u];
+    float4 v1 = x4[g * 4u + 1u];
+    float4 v2 = x4[g * 4u + 2u];
+    float4 v3 = x4[g * 4u + 3u];
+    if (col0 + 0ull < n) {
+      const tf_u8* gp = base + (tf_u64)g * 9ull;
+      acc0 = tf_fma(tf_nvfp4_grp16(gp, v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w, v2.x, v2.y, v2.z, v2.w, v3.x, v3.y, v3.z, v3.w), tf_e4m3((tf_u32)gp[0]), acc0);
+    }
+    if (col0 + 1ull < n) {
+      const tf_u8* gp = base + rstride + (tf_u64)g * 9ull;
+      acc1 = tf_fma(tf_nvfp4_grp16(gp, v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w, v2.x, v2.y, v2.z, v2.w, v3.x, v3.y, v3.z, v3.w), tf_e4m3((tf_u32)gp[0]), acc1);
+    }
+    if (col0 + 2ull < n) {
+      const tf_u8* gp = base + 2ull * rstride + (tf_u64)g * 9ull;
+      acc2 = tf_fma(tf_nvfp4_grp16(gp, v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w, v2.x, v2.y, v2.z, v2.w, v3.x, v3.y, v3.z, v3.w), tf_e4m3((tf_u32)gp[0]), acc2);
+    }
+    if (col0 + 3ull < n) {
+      const tf_u8* gp = base + 3ull * rstride + (tf_u64)g * 9ull;
+      acc3 = tf_fma(tf_nvfp4_grp16(gp, v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w, v2.x, v2.y, v2.z, v2.w, v3.x, v3.y, v3.z, v3.w), tf_e4m3((tf_u32)gp[0]), acc3);
+    }
+  }
+  acc0 = tf_nvfp4_warp_sum(acc0);
+  acc1 = tf_nvfp4_warp_sum(acc1);
+  acc2 = tf_nvfp4_warp_sum(acc2);
+  acc3 = tf_nvfp4_warp_sum(acc3);
+  if (lane == 0u) {
+    if (col0 + 0ull < n) y[col0 + 0ull] = tf_epilogue_apply(acc0, head, bias[col0 + 0ull], res[col0 + 0ull], mode);
+    if (col0 + 1ull < n) y[col0 + 1ull] = tf_epilogue_apply(acc1, head, bias[col0 + 1ull], res[col0 + 1ull], mode);
+    if (col0 + 2ull < n) y[col0 + 2ull] = tf_epilogue_apply(acc2, head, bias[col0 + 2ull], res[col0 + 2ull], mode);
+    if (col0 + 3ull < n) y[col0 + 3ull] = tf_epilogue_apply(acc3, head, bias[col0 + 3ull], res[col0 + 3ull], mode);
+  }
+}
+
 TF_KERNEL k_fp8(
   const tf_u8* w,
   const float* x,

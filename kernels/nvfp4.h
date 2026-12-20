@@ -39,3 +39,28 @@ TF_FN float tf_nvfp4_dot(TF_GLOBAL const tf_u8* w, TF_GLOBAL const tf_u8* sc, TF
   }
   return acc;
 }
+
+#if !defined(__OPENCL_C_VERSION__)
+TF_FN float tf_nvfp4_warp_sum(float v) {
+#if defined(__METAL_VERSION__)
+  return simd_sum(v);
+#elif defined(__HIP_PLATFORM_AMD__) || defined(__HIPCC__)
+  for (int off = 16; off > 0; off >>= 1) v += __shfl_xor(v, off);
+  return v;
+#else
+  for (int off = 16; off > 0; off >>= 1) v += __shfl_xor_sync(0xffffffffu, v, off);
+  return v;
+#endif
+}
+
+TF_FN float tf_nvfp4_grp16(TF_GLOBAL const tf_u8* gp, float v0x, float v0y, float v0z, float v0w,
+                           float v1x, float v1y, float v1z, float v1w,
+                           float v2x, float v2y, float v2z, float v2w,
+                           float v3x, float v3y, float v3z, float v3w) {
+  float ga = tf_fma(tf_e2m1((tf_u32)gp[1] & 15u), v0x, tf_fma(tf_e2m1((tf_u32)gp[1] >> 4), v0y, tf_fma(tf_e2m1((tf_u32)gp[2] & 15u), v0z, tf_e2m1((tf_u32)gp[2] >> 4) * v0w)));
+  ga += tf_fma(tf_e2m1((tf_u32)gp[3] & 15u), v1x, tf_fma(tf_e2m1((tf_u32)gp[3] >> 4), v1y, tf_fma(tf_e2m1((tf_u32)gp[4] & 15u), v1z, tf_e2m1((tf_u32)gp[4] >> 4) * v1w)));
+  ga += tf_fma(tf_e2m1((tf_u32)gp[5] & 15u), v2x, tf_fma(tf_e2m1((tf_u32)gp[5] >> 4), v2y, tf_fma(tf_e2m1((tf_u32)gp[6] & 15u), v2z, tf_e2m1((tf_u32)gp[6] >> 4) * v2w)));
+  ga += tf_fma(tf_e2m1((tf_u32)gp[7] & 15u), v3x, tf_fma(tf_e2m1((tf_u32)gp[7] >> 4), v3y, tf_fma(tf_e2m1((tf_u32)gp[8] & 15u), v3z, tf_e2m1((tf_u32)gp[8] >> 4) * v3w)));
+  return ga;
+}
+#endif
