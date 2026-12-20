@@ -1,0 +1,124 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  cuda:
+    runs-on: ubuntu-latest
+    container:
+      image: nvidia/cuda:13.0.1-devel-ubuntu24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: sm_89
+            compute: compute_89
+          - arch: sm_90
+            compute: compute_90
+          - arch: sm_120
+            compute: compute_120
+          - arch: sm_121
+            compute: compute_121
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p dist/cuda/${{ matrix.arch }}
+          nvcc -O3 -std=c++17 -arch=${{ matrix.arch }} -cubin -Ikernels kernels/entry_gpu.cu -o dist/cuda/${{ matrix.arch }}/tessera_flash.cubin
+          nvcc -O3 -std=c++17 -arch=${{ matrix.compute }} -ptx -Ikernels kernels/entry_gpu.cu -o dist/cuda/${{ matrix.arch }}/tessera_flash.ptx
+          sha256sum dist/cuda/${{ matrix.arch }}/tessera_flash.cubin dist/cuda/${{ matrix.arch }}/tessera_flash.ptx > dist/cuda/${{ matrix.arch }}/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cuda-${{ matrix.arch }}
+          path: dist/cuda/${{ matrix.arch }}
+
+  rocm:
+    runs-on: ubuntu-latest
+    container:
+      image: rocm/dev-ubuntu-24.04:7.0
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [gfx1100, gfx1151, gfx942]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p dist/rocm/${{ matrix.arch }}
+          hipcc -O3 -std=c++17 --genco --offload-arch=${{ matrix.arch }} -Ikernels kernels/entry_gpu.cu -o dist/rocm/${{ matrix.arch }}/tessera_flash.hsaco
+          sha256sum dist/rocm/${{ matrix.arch }}/tessera_flash.hsaco > dist/rocm/${{ matrix.arch }}/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rocm-${{ matrix.arch }}
+          path: dist/rocm/${{ matrix.arch }}
+
+  intel:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [spir64]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 llvm-spirv-18
+          mkdir -p dist/intel/${{ matrix.target }}
+          clang-18 -cc1 -triple ${{ matrix.target }} -cl-std=CL2.0 -finclude-default-header -emit-llvm-bc -Ikernels kernels/entry_intel.cl -o dist/intel/${{ matrix.target }}/tessera_flash.bc
+          llvm-spirv-18 dist/intel/${{ matrix.target }}/tessera_flash.bc -o dist/intel/${{ matrix.target }}/tessera_flash.spv
+          rm -f dist/intel/${{ matrix.target }}/tessera_flash.bc
+          sha256sum dist/intel/${{ matrix.target }}/tessera_flash.spv > dist/intel/${{ matrix.target }}/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: intel-${{ matrix.target }}
+          path: dist/intel/${{ matrix.target }}
+
+  metal:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [macosx]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir -p dist/metal/${{ matrix.sdk }}
+          xcrun -sdk ${{ matrix.sdk }} metal -O2 -Ikernels -c kernels/entry_metal.metal -o dist/metal/${{ matrix.sdk }}/tessera_flash.air
+          xcrun -sdk ${{ matrix.sdk }} metallib dist/metal/${{ matrix.sdk }}/tessera_flash.air -o dist/metal/${{ matrix.sdk }}/tessera_flash.metallib
+          rm -f dist/metal/${{ matrix.sdk }}/tessera_flash.air
+          shasum -a 256 dist/metal/${{ matrix.sdk }}/tessera_flash.metallib > dist/metal/${{ matrix.sdk }}/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: metal-${{ matrix.sdk }}
+          path: dist/metal/${{ matrix.sdk }}
+
+  manifest:
+    needs: [cuda, rocm, intel, metal]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - run: |
+          python3 -c '
+          import hashlib, json, pathlib
+          root = pathlib.Path("dist")
+          entries = []
+          for p in sorted(root.rglob("*")):
+              if p.is_file() and p.name != "SHA256SUMS":
+                  entries.append({
+                      "path": str(p.relative_to(root)),
+                      "bytes": p.stat().st_size,
+                      "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
+                  })
+          (root / "manifest.json").write_text(json.dumps({
+              "codebooks": ["nvfp4", "fp8", "pmul1_dot", "pmul1_swar", "pmulf4_dot", "fitq_t2", "fitq_t4", "fitq_t5", "fitq_t6", "gguf_q4_0", "gguf_q8_0", "gguf_iq4_nl", "gguf_q4_k", "gguf_q6_k"],
+              "artifacts": entries,
+          }, indent=2) + "\n")
+          '
+          cat dist/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: manifest
+          path: dist/manifest.json
