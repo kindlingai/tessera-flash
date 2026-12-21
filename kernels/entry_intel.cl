@@ -3,6 +3,7 @@
 #include "pmul1.h"
 #include "fitq.h"
 #include "gguf.h"
+#include "q7x.h"
 
 TF_KERNEL k_nvfp4(
   TF_GLOBAL const tf_u8* w,
@@ -212,5 +213,20 @@ TF_KERNEL k_gguf_q6_k(
 ) {
   TF_TID
   float y = tf_gguf_q6_k_dot(blk, x, n_blocks);
+  out[tid] = tf_epilogue_apply(y, scale, bias[tid], res[tid], mode);
+}
+
+TF_KERNEL k_q7x(
+  TF_GLOBAL const float* x,
+  TF_GLOBAL const float* bias,
+  TF_GLOBAL const float* res,
+  TF_GLOBAL float* out,
+  tf_u32 k4,
+  tf_u32 seg,
+  float scale,
+  int mode
+) {
+  TF_TID
+  float y = tf_q7x_dot_seg(tid * 0x9E3779B9u, k4, seg, x);
   out[tid] = tf_epilogue_apply(y, scale, bias[tid], res[tid], mode);
 }

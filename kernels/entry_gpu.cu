@@ -3,6 +3,7 @@
 #include "pmul1.h"
 #include "fitq.h"
 #include "gguf.h"
+#include "q7x.h"
 
 TF_KERNEL k_nvfp4(
   const tf_u8* w,
@@ -267,4 +268,85 @@ TF_KERNEL k_gguf_q6_k(
   TF_TID
   float y = tf_gguf_q6_k_dot(blk, x, n_blocks);
   out[tid] = tf_epilogue_apply(y, scale, bias[tid], res[tid], mode);
+}
+
+TF_KERNEL k_q7x(
+  const float* x,
+  const float* bias,
+  const float* res,
+  float* out,
+  tf_u32 k4,
+  tf_u32 seg,
+  float scale,
+  int mode
+) {
+  TF_TID
+  float y = tf_q7x_dot_seg(tid * 0x9E3779B9u, k4, seg, x);
+  out[tid] = tf_epilogue_apply(y, scale, bias[tid], res[tid], mode);
+}
+
+TF_KERNEL k_q7x_gemv_cpw4(
+  const float4* x4,
+  const tf_u32* w,
+  const float* bias,
+  const float* res,
+  float* y,
+  tf_u32 n,
+  tf_u32 k,
+  tf_u32 k4,
+  float scale,
+  int mode
+) {
+  tf_u32 lane = threadIdx.x & 31u;
+  tf_u32 warp = threadIdx.x >> 5;
+  tf_u32 warps = blockDim.x >> 5;
+  tf_u64 col0 = ((tf_u64)blockIdx.x * (tf_u64)warps + (tf_u64)warp) * 4ull;
+  if (col0 >= n) return;
+  tf_u32 ring = 64u * k4;
+  tf_u32 tw = 2u * k4;
+  tf_u32 nt = k >> 6;
+  tf_u64 rstride = (tf_u64)nt * (tf_u64)tw;
+  float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f, acc3 = 0.0f;
+  for (tf_u32 t = lane >> 4; t < nt; t += 2u) {
+    tf_u32 s = lane & 15u;
+    tf_u32 b0 = (k4 * (s + 1u) + ring - 20u) % ring;
+    tf_u32 i0 = b0 >> 5;
+    tf_u32 i1 = (i0 + 1u == tw) ? 0u : (i0 + 1u);
+    tf_u32 sh = b0 & 31u;
+    float4 xv = x4[(t << 4) + s];
+    if (col0 + 0ull < n) {
+      const tf_u32* tp = w + (col0 + 0ull) * rstride + (tf_u64)t * (tf_u64)tw;
+      tf_u32 a = tp[i0], b = tp[i1];
+      tf_u32 win = (sh == 0u) ? a : ((a << sh) | (b >> (32u - sh)));
+      acc0 += tf_q7x_dot4(tf_q7x_counts(win & 0xFFFFF000u), xv.x, xv.y, xv.z, xv.w);
+    }
+    if (col0 + 1ull < n) {
+      const tf_u32* tp = w + (col0 + 1ull) * rstride + (tf_u64)t * (tf_u64)tw;
+      tf_u32 a = tp[i0], b = tp[i1];
+      tf_u32 win = (sh == 0u) ? a : ((a << sh) | (b >> (32u - sh)));
+      acc1 += tf_q7x_dot4(tf_q7x_counts(win & 0xFFFFF000u), xv.x, xv.y, xv.z, xv.w);
+    }
+    if (col0 + 2ull < n) {
+      const tf_u32* tp = w + (col0 + 2ull) * rstride + (tf_u64)t * (tf_u64)tw;
+      tf_u32 a = tp[i0], b = tp[i1];
+      tf_u32 win = (sh == 0u) ? a : ((a << sh) | (b >> (32u - sh)));
+      acc2 += tf_q7x_dot4(tf_q7x_counts(win & 0xFFFFF000u), xv.x, xv.y, xv.z, xv.w);
+    }
+    if (col0 + 3ull < n) {
+      const tf_u32* tp = w + (col0 + 3ull) * rstride + (tf_u64)t * (tf_u64)tw;
+      tf_u32 a = tp[i0], b = tp[i1];
+      tf_u32 win = (sh == 0u) ? a : ((a << sh) | (b >> (32u - sh)));
+      acc3 += tf_q7x_dot4(tf_q7x_counts(win & 0xFFFFF000u), xv.x, xv.y, xv.z, xv.w);
+    }
+  }
+  acc0 = tf_q7x_warp_sum(acc0);
+  acc1 = tf_q7x_warp_sum(acc1);
+  acc2 = tf_q7x_warp_sum(acc2);
+  acc3 = tf_q7x_warp_sum(acc3);
+  if (lane == 0u) {
+    if (col0 + 0ull < n) y[col0 + 0ull] = tf_epilogue_apply(acc0, scale, bias[col0 + 0ull], res[col0 + 0ull], mode);
+    if (col0 + 1ull < n) y[col0 + 1ull] = tf_epilogue_apply(acc1, scale, bias[col0 + 1ull], res[col0 + 1ull], mode);
+    if (col0 + 2ull < n) y[col0 + 2ull] = tf_epilogue_apply(acc2, scale, bias[col0 + 2ull], res[col0 + 2ull], mode);
+    if (col0 + 3ull < n) y[col0 + 3ull] = tf_epilogue_apply(acc3, scale, bias[col0 + 3ull], res[col0 + 3ull], mode);
+  }
 }
