@@ -3,7 +3,11 @@ name: build
 on:
   push:
     branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   cuda:
@@ -99,6 +103,8 @@ jobs:
   manifest:
     needs: [cuda, rocm, intel, metal]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -125,3 +131,18 @@ jobs:
         with:
           name: manifest
           path: dist/manifest.json
+      - name: Package bundle
+        run: |
+          tar -C dist -czf tessera-flash.tar.gz .
+          sha256sum tessera-flash.tar.gz dist/manifest.json > SHA256SUMS
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            tessera-flash.tar.gz \
+            dist/manifest.json \
+            SHA256SUMS \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
