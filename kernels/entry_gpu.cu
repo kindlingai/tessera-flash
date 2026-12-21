@@ -4,6 +4,7 @@
 #include "fitq.h"
 #include "gguf.h"
 #include "q7x.h"
+#include "q7x_pf.h"
 
 TF_KERNEL k_nvfp4(
   const tf_u8* w,
@@ -350,3 +351,53 @@ TF_KERNEL k_q7x_gemv_cpw4(
     if (col0 + 3ull < n) y[col0 + 3ull] = tf_epilogue_apply(acc3, scale, bias[col0 + 3ull], res[col0 + 3ull], mode);
   }
 }
+
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1200 && defined(__CUDA_ARCH_SPECIFIC__)
+
+template <tf_u32 K4, tf_u32 NT, bool MXF4>
+TF_FN void tf_q7x_pf_run(const tf_u32* w_g, const tf_u32* b_g, float* out, tf_u32 nblk) {
+  constexpr tf_u32 TW = 2u * K4, NQ = (NT + 3u) >> 2u;
+  constexpr tf_u32 BSZ = MXF4 ? 136u : 264u;
+  __shared__ tf_u32 wtiles[64u * TW];
+  __shared__ tf_u32 btab[NT * BSZ];
+  tf_u32 tid = threadIdx.x, lane = tid & 31u, j = tid >> 5u;
+  for (tf_u32 i = tid; i < 64u * TW; i += blockDim.x) wtiles[i] = w_g[i];
+  for (tf_u32 i = tid; i < NT * BSZ; i += blockDim.x) btab[i] = b_g[i];
+  __syncthreads();
+  tf_u32 ring = 64u * K4;
+  tf_u32 b0 = (K4 * (2u * lane + 1u) + ring - 20u) % ring;
+  tf_u32 i0 = b0 >> 5u, i1 = (i0 + 1u == TW) ? 0u : (i0 + 1u), sh = b0 & 31u;
+  float acc[NT][4];
+#pragma unroll
+  for (tf_u32 t = 0u; t < NT; t++) acc[t][0] = acc[t][1] = acc[t][2] = acc[t][3] = 0.0f;
+  tf_u32 sb4[NQ];
+#pragma unroll
+  for (tf_u32 q = 0u; q < NQ; q++) sb4[q] = 0x7F7F7F7Fu;
+  for (tf_u32 blk = 0u; blk < nblk; blk++) {
+    if constexpr (MXF4) tf_q7x_blk_mxf4<K4, NT>(wtiles, btab, j, lane, i0, i1, sh, sb4, acc);
+    else tf_q7x_blk_mxf8_pw<K4, NT>(wtiles, btab, j, lane, i0, i1, sh, sb4, acc);
+  }
+  if (lane == 0u) out[(tf_u64)blockIdx.x * 8ull + (tf_u64)j] = acc[0][0] + acc[NT - 1u][3];
+}
+
+TF_KERNEL k_q7x_pf_k3_mxf8_bm64(const tf_u32* w, const tf_u32* b, float* o, tf_u32 n) {
+  tf_q7x_pf_run<3u, 8u, false>(w, b, o, n);
+}
+
+TF_KERNEL k_q7x_pf_k4_mxf8_bm64(const tf_u32* w, const tf_u32* b, float* o, tf_u32 n) {
+  tf_q7x_pf_run<4u, 8u, false>(w, b, o, n);
+}
+
+TF_KERNEL k_q7x_pf_k4_mxf8_bm128(const tf_u32* w, const tf_u32* b, float* o, tf_u32 n) {
+  tf_q7x_pf_run<4u, 16u, false>(w, b, o, n);
+}
+
+TF_KERNEL k_q7x_pf_k5_mxf8_bm64(const tf_u32* w, const tf_u32* b, float* o, tf_u32 n) {
+  tf_q7x_pf_run<5u, 8u, false>(w, b, o, n);
+}
+
+TF_KERNEL k_q7x_pf_k4_mxf4_bm64(const tf_u32* w, const tf_u32* b, float* o, tf_u32 n) {
+  tf_q7x_pf_run<4u, 8u, true>(w, b, o, n);
+}
+
+#endif

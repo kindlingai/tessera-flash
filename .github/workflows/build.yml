@@ -19,14 +19,17 @@ jobs:
           - arch: sm_90
             compute: compute_90
           - arch: sm_120
-            compute: compute_120
+            compute: compute_120a
+            gencode: sm_120a
           - arch: sm_121
-            compute: compute_121
+            compute: compute_121a
+            gencode: sm_121a
     steps:
       - uses: actions/checkout@v4
       - run: |
           mkdir -p dist/cuda/${{ matrix.arch }}
-          nvcc -O3 -std=c++17 -arch=${{ matrix.arch }} -cubin -Ikernels kernels/entry_gpu.cu -o dist/cuda/${{ matrix.arch }}/tessera_flash.cubin
+          GC="${{ matrix.gencode || matrix.arch }}"
+          nvcc -O3 -std=c++17 -gencode arch=${{ matrix.compute }},code=$GC -cubin -Ikernels kernels/entry_gpu.cu -o dist/cuda/${{ matrix.arch }}/tessera_flash.cubin
           nvcc -O3 -std=c++17 -arch=${{ matrix.compute }} -ptx -Ikernels kernels/entry_gpu.cu -o dist/cuda/${{ matrix.arch }}/tessera_flash.ptx
           sha256sum dist/cuda/${{ matrix.arch }}/tessera_flash.cubin dist/cuda/${{ matrix.arch }}/tessera_flash.ptx > dist/cuda/${{ matrix.arch }}/SHA256SUMS
       - uses: actions/upload-artifact@v4
@@ -113,7 +116,7 @@ jobs:
                       "sha256": hashlib.sha256(p.read_bytes()).hexdigest(),
                   })
           (root / "manifest.json").write_text(json.dumps({
-              "codebooks": ["nvfp4", "fp8", "pmul1_dot", "pmul1_swar", "pmulf4_dot", "fitq_t2", "fitq_t4", "fitq_t5", "fitq_t6", "gguf_q4_0", "gguf_q8_0", "gguf_iq4_nl", "gguf_q4_k", "gguf_q6_k"],
+              "codebooks": ["nvfp4", "fp8", "pmul1_dot", "pmul1_swar", "pmulf4_dot", "fitq_t2", "fitq_t4", "fitq_t5", "fitq_t6", "gguf_q4_0", "gguf_q8_0", "gguf_iq4_nl", "gguf_q4_k", "gguf_q6_k", "q7x", "q7x_pf"],
               "artifacts": entries,
           }, indent=2) + "\n")
           '
